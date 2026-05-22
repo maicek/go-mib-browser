@@ -91,6 +91,10 @@ func RenderBottomPanel() {
 			renderNodeDetailsContent()
 			imgui.EndTabItem()
 		}
+		if imgui.BeginTabItem("Go Codegen") {
+			renderCodegenContent()
+			imgui.EndTabItem()
+		}
 		if imgui.BeginTabItem("Loaded MIB's") {
 			renderLoadedMibsContent()
 			imgui.EndTabItem()
