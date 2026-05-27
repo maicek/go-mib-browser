@@ -1,6 +1,6 @@
 # go-mib-browser
 
-Fast, lightweight SNMP MIB browser built with Go and ImGui.
+Fast, lightweight SNMP MIB browser built with Go and ImGui with MCP Server support.
 
 A high-performance diagnostic tool designed for network engineers who need a responsive and reliable way to explore SNMP-enabled devices. Unlike traditional MIB browsers, this tool focuses on speed, modern protocol support, and the ability to handle massive MIB collections without performance degradation.
 
@@ -15,6 +15,7 @@ This project was originally developed as an internal devtool to address the limi
 - **Scalable MIB Handling**: Utilizes [gosmi](https://github.com/sleepinggenius2/gosmi) for robust MIB parsing with no arbitrary limits on loaded modules.
 - **Persistent Management**: Built-in device list persistence for quick access to frequently monitored hardware.
 - **Standalone or Embedded**: Designed as a self-contained application, but architected to be integrated into larger diagnostic toolsets.
+- **Model Context Protocol**: App can by used as MCP server for AI agent to allow it to understand device SNMP oids and request device data without writing any task scripts.
 
 ## Technical Stack
 
@@ -40,6 +41,10 @@ git clone https://github.com/maicek/go-mib-browser.git
 cd go-mib-browser
 make build
 ```
+
+### Model Context Protocol
+
+Use `--mcp` flag for running app in MCP mode (stdio).
 
 ### Development
 
