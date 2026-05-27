@@ -1,7 +1,7 @@
 package smi
 
 import (
-	"fmt"
+	"log"
 	"os"
 	"strings"
 
@@ -59,7 +59,7 @@ func PushCustomMib(mibPath string) {
 
 	err = os.WriteFile(datafilePath, []byte(raw), 0644)
 	if err != nil {
-		fmt.Printf("Error writing data file: %s\n", err)
+		log.Printf("Error writing data file: %s", err)
 		return
 	}
 }

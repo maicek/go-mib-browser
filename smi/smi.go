@@ -3,6 +3,7 @@ package smi
 import (
 	"embed"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -74,7 +75,7 @@ func Init() {
 	mibPaths, err := GetCustomMibs()
 	if err == nil {
 		for _, path := range mibPaths {
-			fmt.Printf("Load %s\n", path)
+			log.Printf("Load %s", path)
 			// Pass true for cached so it doesn't trigger side effects,
 			// and we should add a non-rebuilding version of LoadFromFile if needed,
 			// but for now, let's just make sure we only rebuild at the end.
@@ -96,7 +97,7 @@ func loadFromFileInternal(filePath string) error {
 		return fmt.Errorf("cannot read module name: %w", err)
 	}
 
-	fmt.Printf("Loading file: %s (%s)\n", filePath, moduleName)
+	log.Printf("Loading file: %s (%s)", filePath, moduleName)
 
 	if tempMibDir == "" {
 		tempMibDir, _ = os.MkdirTemp("", "go-mibs-*")
@@ -319,10 +320,17 @@ func sortTree(node *MibNode) {
 	}
 }
 
-func GetOidInfo(oid string) (*gosmi.SmiNode, error) {
-	node, err := gosmi.GetNodeByOID(types.OidMustFromString(oid))
+func GetOidInfo(identifier string) (*gosmi.SmiNode, error) {
+	node, err := gosmi.GetNode(identifier)
 	if err != nil {
-		return nil, err
+		// Fallback for strict OIDs just in case
+		oidType, oidErr := types.OidFromString(identifier)
+		if oidErr == nil {
+			node, err = gosmi.GetNodeByOID(oidType)
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return &node, nil

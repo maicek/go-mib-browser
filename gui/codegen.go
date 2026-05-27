@@ -24,7 +24,7 @@ func renderCodegenContent() {
 	}
 
 	if SelectedNode.OID != lastSelectedOID {
-		generatedCodeCache = generateGoCodeForNode(SelectedNode.OID)
+		generatedCodeCache = GenerateGoCodeForNode(SelectedNode.OID)
 		lastSelectedOID = SelectedNode.OID
 	}
 
@@ -46,7 +46,7 @@ func renderCodegenContent() {
 	imgui.InputTextMultiline("##codegen_output", &generatedCodeCache, size, imgui.InputTextFlagsReadOnly, nil)
 }
 
-func generateGoCodeForNode(oid string) string {
+func GenerateGoCodeForNode(oid string) string {
 	node, err := smi.GetOidInfo(oid)
 	if err != nil || node == nil {
 		return ""

@@ -8,6 +8,7 @@ import (
 	"github.com/AllenDang/cimgui-go/imgui"
 	"github.com/adrg/xdg"
 	"github.com/maicek/go-mib-browser/gui"
+	"github.com/maicek/go-mib-browser/mcp"
 	"github.com/maicek/go-mib-browser/smi"
 )
 
@@ -71,6 +72,16 @@ func CreateOsWindow() {
 				}
 				if imgui.MenuItemBoolV("ImGui Demo Window", "", showDemoWindow, true) {
 					showDemoWindow = !showDemoWindow
+				}
+				imgui.EndMenu()
+			}
+			if imgui.BeginMenu("AI") {
+				if imgui.MenuItemBoolV("Enable MCP Server (Port 8080)", "", mcp.IsRunning, true) {
+					if mcp.IsRunning {
+						mcp.StopSSEServer()
+					} else {
+						mcp.StartSSEServer(8080)
+					}
 				}
 				imgui.EndMenu()
 			}
