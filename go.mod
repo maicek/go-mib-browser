@@ -1,6 +1,6 @@
 module github.com/maicek/go-mib-browser
 
-go 1.26.2
+go 1.27.0
 
 require (
 	github.com/AllenDang/cimgui-go v1.4.0

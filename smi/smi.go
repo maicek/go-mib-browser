@@ -279,11 +279,11 @@ func flattenBaseOIDs(node *MibNode) {
 }
 
 func getParentOID(oid string) string {
-	lastDot := strings.LastIndex(oid, ".")
-	if lastDot == -1 {
+	parent, _, ok := strings.CutLast(oid, ".")
+	if !ok {
 		return ""
 	}
-	return oid[:lastDot]
+	return parent
 }
 
 func compareOID(oid1, oid2 string) bool {

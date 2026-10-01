@@ -180,7 +180,6 @@ func generateTableCode(rowNode gosmi.SmiNode) string {
 	sb.WriteString(fmt.Sprintf("package %s\n\n", packageName))
 	sb.WriteString("import (\n")
 	sb.WriteString("\tdevice_snmp \"pl.globit/nms/snmp\"\n")
-	sb.WriteString("\t\"pl.globit/nms/utils\"\n")
 	sb.WriteString(")\n\n")
 
 	sb.WriteString(fmt.Sprintf("const %sOID = \"%s\"\n\n", structNameExported, strings.TrimPrefix(rowNode.Oid.String(), ".")))
@@ -194,15 +193,11 @@ func generateTableCode(rowNode gosmi.SmiNode) string {
 	sb.WriteString(fmt.Sprintf("type %s = %s\n\n", structNameExported, structNameInternal))
 
 	sb.WriteString(fmt.Sprintf("func Get%s(snmp *device_snmp.DeviceSnmp, idx int) (*%s, error) {\n", structNameExported, structNameInternal))
-	sb.WriteString(fmt.Sprintf("\treturn utils.GetSNMPTableEntry[%s](snmp, %sOID, nil, idx)\n", structNameInternal, structNameExported))
+	sb.WriteString(fmt.Sprintf("\treturn snmp.GetTableEntry[%s](%sOID, nil, idx)\n", structNameInternal, structNameExported))
 	sb.WriteString("}\n\n")
 
 	sb.WriteString(fmt.Sprintf("func Get%sTable(snmp *device_snmp.DeviceSnmp) (map[int]*%s, error) {\n", structNameExported, structNameInternal))
-	sb.WriteString(fmt.Sprintf("\toids, err := snmp.BulkWalkAll(%sOID)\n", structNameExported))
-	sb.WriteString("\tif err != nil {\n")
-	sb.WriteString("\t	return nil, err\n")
-	sb.WriteString("\t}\n")
-	sb.WriteString(fmt.Sprintf("\treturn utils.DecodeSNMPTable[%s](oids)\n", structNameInternal))
+	sb.WriteString(fmt.Sprintf("\treturn snmp.WalkTable[%s](%sOID)\n", structNameInternal, structNameExported))
 	sb.WriteString("}\n")
 
 	writeEnums(&sb, enumsToGen)
