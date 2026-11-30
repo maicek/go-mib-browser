@@ -1,22 +1,21 @@
 package gui
 
 import (
+	"sync/atomic"
+
 	"github.com/maicek/go-mib-browser/smi"
 	"github.com/sqweek/dialog"
 )
 
-var (
-	isChoosingFile bool
-	lastLoadedFile string
-)
+var isChoosingFile atomic.Bool
 
 func openFilePicker() {
-	if isChoosingFile {
+	if !isChoosingFile.CompareAndSwap(false, true) {
 		return
 	}
 
 	go func() {
-		defer func() { isChoosingFile = false }()
+		defer isChoosingFile.Store(false)
 
 		filePath, err := dialog.File().
 			Title("Select MIB file").
@@ -28,6 +27,11 @@ func openFilePicker() {
 			return
 		}
 
-		smi.LoadFromFile(filePath, false)
+		if err := smi.LoadFromFile(filePath, false); err != nil {
+			SetStatus("Failed to load MIB: "+err.Error(), true)
+			return
+		}
+
+		SetStatus("Loaded MIB file: "+filePath, false)
 	}()
 }

@@ -36,15 +36,12 @@ func SaveDevices() error {
 		return err
 	}
 
+	Mu.RLock()
 	data, err := json.MarshalIndent(Devices, "", "  ")
+	Mu.RUnlock()
 	if err != nil {
 		return err
 	}
 
-	err = os.WriteFile(datafilePath, data, 0644)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return os.WriteFile(datafilePath, data, 0600)
 }

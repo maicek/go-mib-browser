@@ -17,7 +17,7 @@ var (
 	showDemoWindow    bool = false
 )
 
-// Handle OS window
+// CreateOsWindow initializes and runs the main desktop GUI window.
 func CreateOsWindow() {
 	bnd, err := backend.CreateBackend(glfwbackend.NewGLFWBackend())
 	if err != nil {
@@ -30,9 +30,7 @@ func CreateOsWindow() {
 
 	io := imgui.CurrentIO()
 
-	// Enable docking
 	flags := io.ConfigFlags() | imgui.ConfigFlagsDockingEnable
-	// Disable viewports (single window mode)
 	flags = flags &^ imgui.ConfigFlagsViewportsEnable
 	io.SetConfigFlags(flags)
 
@@ -40,6 +38,8 @@ func CreateOsWindow() {
 	io.SetIniFilename(xdgDir)
 
 	bnd.SetCloseCallback(func() {
+		_ = mcp.StopSSEServer()
+		smi.Cleanup()
 		os.Exit(0)
 	})
 
@@ -76,11 +76,20 @@ func CreateOsWindow() {
 				imgui.EndMenu()
 			}
 			if imgui.BeginMenu("AI") {
-				if imgui.MenuItemBoolV("Enable MCP Server (Port 8080)", "", mcp.IsRunning, true) {
-					if mcp.IsRunning {
-						mcp.StopSSEServer()
+				running := mcp.IsServerRunning()
+				if imgui.MenuItemBoolV("Enable MCP Server (127.0.0.1:8080)", "", running, true) {
+					if running {
+						if err := mcp.StopSSEServer(); err != nil {
+							gui.SetStatus("Failed to stop MCP server: "+err.Error(), true)
+						} else {
+							gui.SetStatus("MCP HTTP server stopped", false)
+						}
 					} else {
-						mcp.StartSSEServer(8080)
+						if err := mcp.StartSSEServer(8080); err != nil {
+							gui.SetStatus("Failed to start MCP server: "+err.Error(), true)
+						} else {
+							gui.SetStatus("MCP HTTP server listening on 127.0.0.1:8080", false)
+						}
 					}
 				}
 				imgui.EndMenu()

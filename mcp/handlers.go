@@ -4,36 +4,88 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/gosnmp/gosnmp"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/sleepinggenius2/gosmi"
+	"github.com/sleepinggenius2/gosmi/types"
 
+	"github.com/maicek/go-mib-browser/codegen"
 	"github.com/maicek/go-mib-browser/devices"
-	"github.com/maicek/go-mib-browser/gui"
 	"github.com/maicek/go-mib-browser/smi"
 	"github.com/maicek/go-mib-browser/snmp"
 )
 
 func getVersion(ver string) gosnmp.SnmpVersion {
-	if ver == "1" || ver == "v1" {
+	switch strings.ToLower(strings.TrimSpace(ver)) {
+	case "1", "v1":
 		return gosnmp.Version1
-	}
-	if ver == "3" || ver == "v3" {
+	case "3", "v3":
 		return gosnmp.Version3
+	default:
+		return gosnmp.Version2c
 	}
-	return gosnmp.Version2c
 }
 
-func getSnmpClient(ip, community, version string) (*snmp.SnmpClient, error) {
-	device := &devices.Device{
+func resolveSnmpClientFromArgs(args map[string]interface{}) (*snmp.SnmpClient, error) {
+	deviceName, _ := args["device"].(string)
+	if strings.TrimSpace(deviceName) != "" {
+		dev := devices.FindByName(deviceName)
+		if dev == nil {
+			return nil, fmt.Errorf("saved device %q not found", deviceName)
+		}
+		return snmp.SetupSnmp(dev)
+	}
+
+	ip, _ := args["ip"].(string)
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return nil, fmt.Errorf("either 'device' or 'ip' is required")
+	}
+
+	community, _ := args["community"].(string)
+	version, _ := args["version"].(string)
+	if community == "" && getVersion(version) != gosnmp.Version3 {
+		community = "public"
+	}
+
+	port := int32(161)
+	if portF, ok := args["port"].(float64); ok && portF > 0 && portF <= 65535 {
+		port = int32(portF)
+	}
+
+	dev := &devices.Device{
 		IpAddr:      ip,
 		Community:   community,
 		SnmpVersion: getVersion(version),
-		SnmpPort:    161, // default
+		SnmpPort:    port,
 	}
-	return snmp.SetupSnmp(device)
+	return snmp.SetupSnmp(dev)
+}
+
+func resolveTargetOID(raw string) (string, error) {
+	resolved, err := smi.ResolveToOID(raw)
+	if err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
+
+func formatPDULabel(pdu *gosnmp.SnmpPDU) (label string, formattedVal string) {
+	if pdu == nil {
+		return "", ""
+	}
+	node, err := smi.GetOidInfo(pdu.Name)
+	formattedVal = smi.FormatPDUValue(pdu, node)
+	if err == nil && node != nil && node.Name != "" {
+		nodeOID := "." + strings.TrimPrefix(node.Oid.String(), ".")
+		pduOID := "." + strings.TrimPrefix(pdu.Name, ".")
+		suffix := strings.TrimPrefix(pduOID, nodeOID)
+		return node.Name + suffix, formattedVal
+	}
+	return pdu.Name, formattedVal
 }
 
 func handleSnmpGet(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -41,24 +93,26 @@ func handleSnmpGet(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallT
 	if !ok {
 		return mcp.NewToolResultError("Invalid arguments"), nil
 	}
-	ip, _ := args["ip"].(string)
-	community, _ := args["community"].(string)
-	version, _ := args["version"].(string)
-	oid, _ := args["oid"].(string)
 
-	client, err := getSnmpClient(ip, community, version)
+	oidInput, _ := args["oid"].(string)
+	oid, err := resolveTargetOID(oidInput)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Invalid OID or MIB symbol %q: %v", oidInput, err)), nil
+	}
+
+	client, err := resolveSnmpClientFromArgs(args)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("Failed to connect: %v", err)), nil
 	}
-	defer client.Snmp.Conn.Close()
+	defer client.Close()
 
-	pdu, err := client.Get(oid)
+	pdu, err := client.Get(ctx, oid)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("Failed GET: %v", err)), nil
 	}
 
-	valStr := fmt.Sprintf("%v", pdu.Value)
-	return mcp.NewToolResultText(fmt.Sprintf("OID: %s\nType: %v\nValue: %s", pdu.Name, pdu.Type, valStr)), nil
+	label, valStr := formatPDULabel(pdu)
+	return mcp.NewToolResultText(fmt.Sprintf("Name: %s\nOID: %s\nType: %v\nValue: %s", label, pdu.Name, pdu.Type, valStr)), nil
 }
 
 func handleSnmpWalk(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -66,55 +120,212 @@ func handleSnmpWalk(ctx context.Context, request mcp.CallToolRequest) (*mcp.Call
 	if !ok {
 		return mcp.NewToolResultError("Invalid arguments"), nil
 	}
-	ip, _ := args["ip"].(string)
-	community, _ := args["community"].(string)
-	version, _ := args["version"].(string)
-	oid, _ := args["oid"].(string)
 
-	client, err := getSnmpClient(ip, community, version)
+	oidInput, _ := args["oid"].(string)
+	oid, err := resolveTargetOID(oidInput)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Invalid OID or MIB symbol %q: %v", oidInput, err)), nil
+	}
+
+	maxResults := 200
+	if mrF, ok := args["max_results"].(float64); ok && mrF > 0 {
+		maxResults = int(mrF)
+	}
+	if maxResults > 2000 {
+		maxResults = 2000
+	}
+
+	client, err := resolveSnmpClientFromArgs(args)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("Failed to connect: %v", err)), nil
 	}
-	defer client.Snmp.Conn.Close()
+	defer client.Close()
 
-	resultsChan, errChan, cancel := client.Walk(oid)
+	resultsChan, errChan, cancel := client.Walk(ctx, oid)
 	defer cancel()
 
 	var lines []string
 	var walkErr error
+	truncated := false
 
-	for {
+	for resultsChan != nil || errChan != nil {
 		select {
 		case <-ctx.Done():
 			return mcp.NewToolResultError("Context cancelled during walk"), nil
 		case pdu, ok := <-resultsChan:
 			if !ok {
 				resultsChan = nil
+				continue
+			}
+			if len(lines) < maxResults {
+				label, valStr := formatPDULabel(pdu)
+				lines = append(lines, fmt.Sprintf("%s (%s) = %s", label, pdu.Name, valStr))
 			} else {
-				if len(lines) < 200 { // limit output to avoid huge results
-					lines = append(lines, fmt.Sprintf("%s = %v", pdu.Name, pdu.Value))
-				} else if len(lines) == 200 {
-					lines = append(lines, "... (truncated, too many results)")
-				}
+				truncated = true
+				cancel()
+				resultsChan = nil
 			}
 		case err, ok := <-errChan:
 			if !ok {
 				errChan = nil
-			} else {
+				continue
+			}
+			if err != nil && !truncated {
 				walkErr = err
 			}
 		}
-
-		if resultsChan == nil && errChan == nil {
-			break
-		}
 	}
 
+	if truncated {
+		lines = append(lines, fmt.Sprintf("... (truncated at %d results)", maxResults))
+	}
 	if walkErr != nil {
 		lines = append(lines, fmt.Sprintf("Walk finished with error: %v", walkErr))
 	}
+	if len(lines) == 0 {
+		return mcp.NewToolResultText("Walk returned no results."), nil
+	}
 
 	return mcp.NewToolResultText(strings.Join(lines, "\n")), nil
+}
+
+func handleSnmpTable(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args, ok := request.Params.Arguments.(map[string]interface{})
+	if !ok {
+		return mcp.NewToolResultError("Invalid arguments"), nil
+	}
+
+	tableInput, _ := args["table"].(string)
+	if strings.TrimSpace(tableInput) == "" {
+		return mcp.NewToolResultError("table is required"), nil
+	}
+
+	node, err := smi.GetOidInfo(tableInput)
+	if err != nil || node == nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to resolve table %q: %v", tableInput, err)), nil
+	}
+
+	rowNode := *node
+	if node.Kind == types.NodeTable {
+		rowNode = node.GetRow()
+	}
+
+	walkOID := "." + strings.TrimPrefix(rowNode.Oid.String(), ".")
+	rowOIDPrefix := walkOID + "."
+
+	maxRows := 100
+	if mrF, ok := args["max_rows"].(float64); ok && mrF > 0 {
+		maxRows = int(mrF)
+	}
+	if maxRows > 1000 {
+		maxRows = 1000
+	}
+
+	client, err := resolveSnmpClientFromArgs(args)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to connect: %v", err)), nil
+	}
+	defer client.Close()
+
+	// Map column OID suffixes to column metadata
+	colBySubID := make(map[string]gosmi.SmiNode)
+	var columnNames []string
+	_, colOrder := rowNode.GetColumns()
+	for _, colName := range colOrder {
+		if col, cErr := gosmi.GetNode(colName); cErr == nil {
+			colOID := "." + strings.TrimPrefix(col.Oid.String(), ".")
+			sub := strings.TrimPrefix(colOID, rowOIDPrefix)
+			colBySubID[sub] = col
+			columnNames = append(columnNames, col.Name)
+		}
+	}
+
+	resultsChan, errChan, cancel := client.Walk(ctx, walkOID)
+	defer cancel()
+
+	rowsMap := make(map[string]map[string]string)
+	var rowOrder []string
+	var walkErr error
+	truncated := false
+
+	for resultsChan != nil || errChan != nil {
+		select {
+		case <-ctx.Done():
+			return mcp.NewToolResultError("Context cancelled during table walk"), nil
+		case pdu, ok := <-resultsChan:
+			if !ok {
+				resultsChan = nil
+				continue
+			}
+			pduOID := "." + strings.TrimPrefix(pdu.Name, ".")
+			if !strings.HasPrefix(pduOID, rowOIDPrefix) {
+				continue
+			}
+			rel := strings.TrimPrefix(pduOID, rowOIDPrefix)
+			colSub, idxKey, hasSep := strings.Cut(rel, ".")
+			if !hasSep || idxKey == "" {
+				continue
+			}
+
+			row, exists := rowsMap[idxKey]
+			if !exists {
+				if len(rowOrder) >= maxRows {
+					truncated = true
+					cancel()
+					resultsChan = nil
+					continue
+				}
+				row = map[string]string{"_index": idxKey}
+				rowsMap[idxKey] = row
+				rowOrder = append(rowOrder, idxKey)
+			}
+
+			if colNode, found := colBySubID[colSub]; found {
+				row[colNode.Name] = smi.FormatPDUValue(pdu, &colNode)
+			} else {
+				row["col_"+colSub] = smi.FormatPDUValue(pdu, nil)
+			}
+		case err, ok := <-errChan:
+			if !ok {
+				errChan = nil
+				continue
+			}
+			if err != nil && !truncated {
+				walkErr = err
+			}
+		}
+	}
+
+	rows := make([]map[string]string, 0, len(rowOrder))
+	for _, idxKey := range rowOrder {
+		rows = append(rows, rowsMap[idxKey])
+	}
+
+	payload := struct {
+		Table     string              `json:"table"`
+		OID       string              `json:"oid"`
+		Columns   []string            `json:"columns,omitempty"`
+		RowCount  int                 `json:"row_count"`
+		Truncated bool                `json:"truncated"`
+		Error     string              `json:"error,omitempty"`
+		Rows      []map[string]string `json:"rows"`
+	}{
+		Table:     node.Name,
+		OID:       strings.TrimPrefix(walkOID, "."),
+		Columns:   columnNames,
+		RowCount:  len(rows),
+		Truncated: truncated,
+		Rows:      rows,
+	}
+	if walkErr != nil {
+		payload.Error = walkErr.Error()
+	}
+
+	encoded, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to encode table JSON: %v", err)), nil
+	}
+	return mcp.NewToolResultText(string(encoded)), nil
 }
 
 func handleMibSearch(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -123,7 +334,21 @@ func handleMibSearch(ctx context.Context, request mcp.CallToolRequest) (*mcp.Cal
 		return mcp.NewToolResultError("Invalid arguments"), nil
 	}
 	query, _ := args["query"].(string)
-	query = strings.ToLower(query)
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return mcp.NewToolResultError("query is required"), nil
+	}
+
+	moduleFilter, _ := args["module"].(string)
+	moduleFilter = strings.ToLower(strings.TrimSpace(moduleFilter))
+
+	limit := 50
+	if limF, ok := args["limit"].(float64); ok && limF > 0 {
+		limit = int(limF)
+	}
+	if limit > 200 {
+		limit = 200
+	}
 
 	smi.TreeMutex.RLock()
 	root := smi.RootNode
@@ -133,14 +358,22 @@ func handleMibSearch(ctx context.Context, request mcp.CallToolRequest) (*mcp.Cal
 	var searchFunc func(node *smi.MibNode)
 
 	searchFunc = func(node *smi.MibNode) {
-		if node == nil {
+		if node == nil || len(matches) >= limit {
 			return
 		}
 
-		if strings.Contains(strings.ToLower(node.Name), query) || strings.Contains(strings.ToLower(node.Description), query) {
-			if len(matches) < 50 {
-				matches = append(matches, fmt.Sprintf("Name: %s\nOID: %s\nModule: %s\n", node.Name, node.OID, node.SourceMib))
+		moduleMatches := moduleFilter == "" || strings.EqualFold(node.SourceMib, moduleFilter)
+		if moduleMatches && (strings.Contains(strings.ToLower(node.Name), query) ||
+			strings.Contains(strings.ToLower(node.OID), query) ||
+			strings.Contains(strings.ToLower(node.Description), query)) {
+			entry := fmt.Sprintf("Name: %s\nOID: %s\nModule: %s", node.Name, node.OID, node.SourceMib)
+			if node.Type != "" {
+				entry += fmt.Sprintf("\nType: %s", node.Type)
 			}
+			if node.Access != "" {
+				entry += fmt.Sprintf("\nAccess: %s", node.Access)
+			}
+			matches = append(matches, entry+"\n")
 		}
 
 		for _, child := range node.Children {
@@ -163,14 +396,45 @@ func handleMibResolve(ctx context.Context, request mcp.CallToolRequest) (*mcp.Ca
 		return mcp.NewToolResultError("Invalid arguments"), nil
 	}
 	identifier, _ := args["identifier"].(string)
+	if strings.TrimSpace(identifier) == "" {
+		return mcp.NewToolResultError("identifier is required"), nil
+	}
 
 	node, err := smi.GetOidInfo(identifier)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("Failed to resolve %s: %v", identifier, err)), nil
 	}
 
-	result := fmt.Sprintf("Name: %s\nOID: %s\nType: %s\nDescription: %s\n", node.Name, node.Oid.String(), node.Kind.String(), node.Description)
-	return mcp.NewToolResultText(result), nil
+	details := smi.ExtractNodeDetails(*node)
+	modName := ""
+	if mod := node.GetModule(); mod.Name != "" {
+		modName = mod.Name
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Name: %s\n", node.Name))
+	sb.WriteString(fmt.Sprintf("OID: %s\n", node.Oid.String()))
+	if modName != "" {
+		sb.WriteString(fmt.Sprintf("Module: %s\n", modName))
+	}
+	sb.WriteString(fmt.Sprintf("Kind: %s\n", node.Kind.String()))
+	if node.Access.String() != "" {
+		sb.WriteString(fmt.Sprintf("Access: %s\n", node.Access.String()))
+	}
+	if details.Syntax != "" {
+		sb.WriteString(fmt.Sprintf("Syntax: %s\n", details.Syntax))
+	}
+	if details.Indexes != "" {
+		sb.WriteString(fmt.Sprintf("Indexes: %s\n", details.Indexes))
+	}
+	if details.DefVal != "" {
+		sb.WriteString(fmt.Sprintf("DefVal: %s\n", details.DefVal))
+	}
+	if node.Description != "" {
+		sb.WriteString(fmt.Sprintf("Description: %s\n", node.Description))
+	}
+
+	return mcp.NewToolResultText(sb.String()), nil
 }
 
 func handleMibCodegen(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -179,13 +443,16 @@ func handleMibCodegen(ctx context.Context, request mcp.CallToolRequest) (*mcp.Ca
 		return mcp.NewToolResultError("Invalid arguments"), nil
 	}
 	nodeName, _ := args["node_name"].(string)
+	importPath, _ := args["import_path"].(string)
 
 	node, err := smi.GetOidInfo(nodeName)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("Failed to resolve node %s: %v", nodeName, err)), nil
 	}
 
-	code := gui.GenerateGoCodeForNode(node.Oid.String())
+	code := codegen.GenerateGoCodeForNode(node.Oid.String(), codegen.Options{
+		SnmpImportPath: importPath,
+	})
 	if code == "" {
 		return mcp.NewToolResultError(fmt.Sprintf("Could not generate code for node %s", nodeName)), nil
 	}
@@ -200,12 +467,18 @@ func handleMibListModules(ctx context.Context, request mcp.CallToolRequest) (*mc
 		return mcp.NewToolResultText("No MIB modules loaded."), nil
 	}
 
-	var lines []string
+	var names []string
 	for _, mod := range mods {
-		lines = append(lines, fmt.Sprintf("- %s", mod.Name))
+		names = append(names, mod.Name)
+	}
+	sort.Strings(names)
+
+	var lines []string
+	for _, name := range names {
+		lines = append(lines, "- "+name)
 	}
 
-	return mcp.NewToolResultText(fmt.Sprintf("Loaded MIB modules (%d):\n%s", len(mods), strings.Join(lines, "\n"))), nil
+	return mcp.NewToolResultText(fmt.Sprintf("Loaded MIB modules (%d):\n%s", len(lines), strings.Join(lines, "\n"))), nil
 }
 
 // handleMibLoadFile loads a MIB file from disk into the MIB tree.
@@ -215,7 +488,7 @@ func handleMibLoadFile(ctx context.Context, request mcp.CallToolRequest) (*mcp.C
 		return mcp.NewToolResultError("Invalid arguments"), nil
 	}
 	filePath, _ := args["file_path"].(string)
-	if filePath == "" {
+	if strings.TrimSpace(filePath) == "" {
 		return mcp.NewToolResultError("file_path is required"), nil
 	}
 
@@ -229,7 +502,7 @@ func handleMibLoadFile(ctx context.Context, request mcp.CallToolRequest) (*mcp.C
 
 // handleDeviceList returns the list of configured SNMP devices.
 func handleDeviceList(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	devs := devices.Devices
+	devs := devices.ListSnapshot()
 	if len(devs) == 0 {
 		return mcp.NewToolResultText("No devices configured."), nil
 	}
@@ -245,6 +518,9 @@ func handleDeviceList(ctx context.Context, request mcp.CallToolRequest) (*mcp.Ca
 
 	var result []deviceInfo
 	for _, d := range devs {
+		if d == nil {
+			continue
+		}
 		ver := "v2c"
 		switch d.SnmpVersion {
 		case gosnmp.Version1:
@@ -278,7 +554,7 @@ func handleMibTree(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallT
 	}
 
 	oid, _ := args["oid"].(string)
-	maxDepthF, _ := args["max_depth"].(float64) // JSON numbers are float64
+	maxDepthF, _ := args["max_depth"].(float64)
 	maxDepth := int(maxDepthF)
 	if maxDepth <= 0 {
 		maxDepth = 3
@@ -295,9 +571,12 @@ func handleMibTree(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallT
 		return mcp.NewToolResultText("MIB tree is not loaded."), nil
 	}
 
-	// Find starting node
 	startNode := root
-	if oid != "" {
+	if strings.TrimSpace(oid) != "" {
+		resolvedOID, err := smi.ResolveToOID(oid)
+		if err == nil {
+			oid = resolvedOID
+		}
 		startNode = findNodeByOID(root, oid)
 		if startNode == nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Node with OID %s not found in tree", oid)), nil
@@ -309,7 +588,6 @@ func handleMibTree(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallT
 	return mcp.NewToolResultText(sb.String()), nil
 }
 
-// findNodeByOID recursively searches the MIB tree for a node matching the given OID.
 func findNodeByOID(node *smi.MibNode, oid string) *smi.MibNode {
 	if node == nil {
 		return nil
@@ -328,7 +606,6 @@ func findNodeByOID(node *smi.MibNode, oid string) *smi.MibNode {
 	return nil
 }
 
-// renderTreeText renders a textual tree representation of a MIB node and its children.
 func renderTreeText(sb *strings.Builder, node *smi.MibNode, depth, maxDepth int) {
 	if node == nil || depth > maxDepth {
 		return

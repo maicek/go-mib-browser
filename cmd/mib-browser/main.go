@@ -23,7 +23,6 @@ func init() {
 }
 
 func main() {
-	// Check for --mcp flag: run headless stdio MCP server
 	for _, arg := range os.Args[1:] {
 		if arg == "--mcp" {
 			runMCPStdio()
@@ -31,25 +30,22 @@ func main() {
 		}
 	}
 
-	// Default: run GUI
 	signalChan := make(chan os.Signal, 1)
 	signal.Notify(signalChan, syscall.SIGINT, syscall.SIGTERM)
 
 	go func() {
 		<-signalChan
-		fmt.Printf("close")
+		_ = mcp.StopSSEServer()
+		smi.Cleanup()
 		os.Exit(0)
 	}()
 
 	CreateOsWindow()
 }
 
-// runMCPStdio starts the MCP server in headless stdio mode.
-// SMI/MIB modules are initialized without the GUI, then the
-// stdio JSON-RPC transport takes over stdin/stdout.
 func runMCPStdio() {
-	// Initialize MIB modules headlessly (no GUI, no clipboard, no ImGui)
 	smi.Init()
+	defer smi.Cleanup()
 
 	if err := mcp.StartStdioServer(); err != nil {
 		fmt.Fprintf(os.Stderr, "MCP server error: %v\n", err)

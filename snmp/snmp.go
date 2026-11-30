@@ -3,6 +3,7 @@ package snmp
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/gosnmp/gosnmp"
@@ -15,17 +16,29 @@ type SnmpClient struct {
 }
 
 func SetupSnmp(device *devices.Device) (*SnmpClient, error) {
-	snmp := &gosnmp.GoSNMP{
-		Target: device.IpAddr,
-		Port:   uint16(device.SnmpPort),
+	if device == nil {
+		return nil, fmt.Errorf("no device selected")
+	}
+	ip := strings.TrimSpace(device.IpAddr)
+	if ip == "" {
+		return nil, fmt.Errorf("device IP address is empty")
+	}
 
+	port := uint16(161)
+	if device.SnmpPort > 0 && device.SnmpPort <= 65535 {
+		port = uint16(device.SnmpPort)
+	}
+
+	snmp := &gosnmp.GoSNMP{
+		Target:                  ip,
+		Port:                    port,
 		Transport:               "udp",
 		UseUnconnectedUDPSocket: true,
 		Retries:                 1,
 		Version:                 device.SnmpVersion,
 		Timeout:                 10 * time.Second,
 		MaxOids:                 10,
-		MaxRepetitions:          100,
+		MaxRepetitions:          25,
 	}
 
 	switch device.SnmpVersion {
@@ -33,15 +46,25 @@ func SetupSnmp(device *devices.Device) (*SnmpClient, error) {
 		snmp.Community = device.Community
 	case gosnmp.Version3:
 		snmp.SecurityModel = gosnmp.UserSecurityModel
-		snmp.MsgFlags = gosnmp.AuthPriv
-		secParams := &gosnmp.UsmSecurityParameters{
+		hasAuth := device.AuthProtocol != gosnmp.NoAuth && device.AuthPassword != ""
+		hasPriv := device.PrivProtocol != gosnmp.NoPriv && device.PrivPassword != ""
+
+		switch {
+		case hasAuth && hasPriv:
+			snmp.MsgFlags = gosnmp.AuthPriv
+		case hasAuth:
+			snmp.MsgFlags = gosnmp.AuthNoPriv
+		default:
+			snmp.MsgFlags = gosnmp.NoAuthNoPriv
+		}
+
+		snmp.SecurityParameters = &gosnmp.UsmSecurityParameters{
 			UserName:                 device.UserName,
 			AuthenticationProtocol:   device.AuthProtocol,
 			PrivacyProtocol:          device.PrivProtocol,
 			AuthenticationPassphrase: device.AuthPassword,
 			PrivacyPassphrase:        device.PrivPassword,
 		}
-		snmp.SecurityParameters = secParams
 	}
 
 	client := &SnmpClient{
@@ -49,15 +72,29 @@ func SetupSnmp(device *devices.Device) (*SnmpClient, error) {
 		Snmp:   snmp,
 	}
 
-	err := client.Snmp.Connect()
-	if err != nil {
+	if err := client.Snmp.Connect(); err != nil {
 		return nil, err
 	}
 
 	return client, nil
 }
 
-func (s *SnmpClient) Get(oid string) (*gosnmp.SnmpPDU, error) {
+func (s *SnmpClient) Close() error {
+	if s != nil && s.Snmp != nil && s.Snmp.Conn != nil {
+		return s.Snmp.Conn.Close()
+	}
+	return nil
+}
+
+func (s *SnmpClient) Get(ctx context.Context, oid string) (*gosnmp.SnmpPDU, error) {
+	if s == nil || s.Snmp == nil {
+		return nil, fmt.Errorf("SNMP client is not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.Snmp.Context = ctx
+
 	result, err := s.Snmp.Get([]string{oid})
 	if err != nil {
 		return nil, err
@@ -70,26 +107,41 @@ func (s *SnmpClient) Get(oid string) (*gosnmp.SnmpPDU, error) {
 	return nil, fmt.Errorf("OID %s not found", oid)
 }
 
-func (s *SnmpClient) Walk(oid string) (chan *gosnmp.SnmpPDU, chan error, context.CancelFunc) {
+func (s *SnmpClient) Walk(parentCtx context.Context, oid string) (<-chan *gosnmp.SnmpPDU, <-chan error, context.CancelFunc) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
 	results := make(chan *gosnmp.SnmpPDU, 100)
 	errorChan := make(chan error, 1)
-	ctx, cancel := context.WithCancel(context.Background())
 
 	go func() {
+		defer close(results)
+		defer close(errorChan)
 		defer cancel()
-		err := s.Snmp.Walk(oid, func(pdu gosnmp.SnmpPDU) error {
+
+		s.Snmp.Context = ctx
+
+		walkFn := func(pdu gosnmp.SnmpPDU) error {
+			pduCopy := pdu
 			select {
-			case results <- &pdu:
+			case results <- &pduCopy:
+				return nil
 			case <-ctx.Done():
 				return ctx.Err()
 			}
+		}
 
-			return nil
-		})
+		var err error
+		if s.Snmp.Version == gosnmp.Version1 {
+			err = s.Snmp.Walk(oid, walkFn)
+		} else {
+			err = s.Snmp.BulkWalk(oid, walkFn)
+		}
 
-		close(results)
-		errorChan <- err
-		close(errorChan)
+		if err != nil && ctx.Err() == nil {
+			errorChan <- err
+		}
 	}()
 
 	return results, errorChan, cancel

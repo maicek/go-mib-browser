@@ -2,6 +2,7 @@ package gui
 
 import (
 	"embed"
+	"strings"
 	"unsafe"
 
 	"github.com/AllenDang/cimgui-go/imgui"
@@ -13,7 +14,10 @@ import (
 //go:embed fonts/Roboto.ttf
 var fontFs embed.FS
 
-var clipboardSupported = false
+var (
+	clipboardSupported = false
+	mibSearchQuery     string
+)
 
 func InitFont() {
 	io := imgui.CurrentIO()
@@ -62,14 +66,23 @@ func RenderMibTree() {
 
 	imgui.BeginV("MIB Tree##treeview", nil, 0)
 
+	imgui.SetNextItemWidth(-60)
+	imgui.InputTextWithHint("##mib_tree_search", "Filter MIB tree (name, OID, description)...", &mibSearchQuery, imgui.InputTextFlagsNone, nil)
+	imgui.SameLine()
+	if imgui.Button("Clear##clear_mib_search") {
+		mibSearchQuery = ""
+	}
+	imgui.Separator()
+
 	smi.TreeMutex.RLock()
 	root := smi.RootNode
 	smi.TreeMutex.RUnlock()
 
 	if root != nil {
-		RenderMibNode(root)
+		query := strings.ToLower(strings.TrimSpace(mibSearchQuery))
+		RenderMibNode(root, query)
 	} else {
-		imgui.TextDisabled("No MIB loaded. Use the Toolbox to load a file.")
+		imgui.TextDisabled("No MIB loaded. Use Loaded MIB's to load a file.")
 	}
 	imgui.End()
 }
@@ -133,6 +146,7 @@ func renderNodeDetailsContent() {
 		imgui.SameLine()
 		if imgui.Button("Copy##copy_oid") {
 			clipboard.Write(clipboard.FmtText, []byte(n.OID))
+			SetStatus("Copied OID "+n.OID, false)
 		}
 	}
 
@@ -176,10 +190,10 @@ func renderNodeDetailsContent() {
 			if clipboardSupported {
 				imgui.SameLine()
 				if imgui.Button("Copy##copy_syntax") {
-					clipboard.Write(clipboard.FmtText, []byte(n.Syntax))
+					clipboard.Write(clipboard.FmtText, []byte(n.Details.Syntax))
+					SetStatus("Copied syntax for "+n.Name, false)
 				}
 			}
-
 		}
 	}
 
@@ -189,5 +203,4 @@ func renderNodeDetailsContent() {
 		imgui.Spacing()
 		imgui.TextWrapped(n.Description)
 	}
-
 }

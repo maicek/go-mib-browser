@@ -1,3 +1,4 @@
+export GOWORK := off
 
 BINARY_NAME := dist/mib-browser
 SRC_DIR     := ./cmd/mib-browser
