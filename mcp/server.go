@@ -66,7 +66,7 @@ func StartSSEServer(port int) error {
 
 	s := newMCPServer()
 
-	httpHandler := server.NewStreamableHTTPServer(s,
+	streamableHandler := server.NewStreamableHTTPServer(s,
 		server.WithEndpointPath("/message"),
 		server.WithStreamableHTTPCORS(
 			server.WithCORSAllowedOrigins("http://127.0.0.1:*", "http://localhost:*"),
@@ -75,9 +75,36 @@ func StartSSEServer(port int) error {
 		),
 	)
 
+	sseHandler := server.NewSSEServer(s,
+		server.WithSSEEndpoint("/sse"),
+		server.WithMessageEndpoint("/message"),
+		server.WithSSECORS(
+			server.WithCORSAllowedOrigins("http://127.0.0.1:*", "http://localhost:*"),
+			server.WithCORSAllowedMethods("GET", "POST", "OPTIONS"),
+			server.WithCORSAllowedHeaders("Content-Type", "Authorization", "Last-Event-ID", "Mcp-Session-Id"),
+		),
+	)
+
+	// Support both legacy SSE clients (GET without Mcp-Session-Id + POST ?sessionId=...)
+	// and Streamable HTTP clients (POST initialize / GET with Mcp-Session-Id).
+	combinedHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			if r.URL.Path == "/sse" || r.Header.Get("Mcp-Session-Id") == "" {
+				sseHandler.SSEHandler().ServeHTTP(w, r)
+				return
+			}
+		}
+		if r.Method == http.MethodPost && r.URL.Query().Get("sessionId") != "" {
+			sseHandler.MessageHandler().ServeHTTP(w, r)
+			return
+		}
+		streamableHandler.ServeHTTP(w, r)
+	})
+
 	mux := http.NewServeMux()
-	mux.Handle("/message", httpHandler)
-	mux.Handle("/", httpHandler)
+	mux.Handle("/sse", sseHandler.SSEHandler())
+	mux.Handle("/message", combinedHandler)
+	mux.Handle("/", combinedHandler)
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf("127.0.0.1:%d", port),
